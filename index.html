@@ -45,7 +45,7 @@ label{display:block;font-size:14px;font-weight:500}label input,label select{marg
 <style>
 header{background:radial-gradient(80% 110% at 100% 0,#5a2350,transparent 70%),linear-gradient(160deg,#23285c,#0e1029 95%)}
 .sum>:nth-child(2) .num{color:var(--due)}.sum>:nth-child(3) .num:not(.red){color:var(--ok)}
-.ib{width:46px;padding:0;display:grid;place-items:center}.top .ib{border-color:rgb(255 255 255/.22);border-radius:14px;background:rgb(255 255 255/.06)}
+.ib{width:46px;padding:0;display:grid;place-items:center}#b-data.bad{position:relative}#b-data.bad::after{content:"";position:absolute;top:-4px;right:-4px;width:14px;height:14px;border-radius:50%;background:var(--red);border:2px solid var(--bg)}.top .ib{border-color:rgb(255 255 255/.22);border-radius:14px;background:rgb(255 255 255/.06)}
 .hs{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x proximity;margin-inline:-16px;padding:4px 16px;scroll-padding-inline:16px;scrollbar-width:none}.hs::-webkit-scrollbar{display:none}.hs>*{flex:none;scroll-snap-align:start}
 #h-wal{margin-top:20px}#h-wal button{min-width:150px;max-width:220px;text-align:left;border:1px solid rgb(255 255 255/.12);border-radius:16px;padding:12px 14px;color:#fff;font-weight:400;font-size:14px}#h-wal .num{display:block;font-size:20px;margin-top:6px}#h-wal .more{min-width:0;background:rgb(255 255 255/.06);font-weight:500}
 main>section{animation:in .2s ease-out}@keyframes in{from{opacity:0;transform:translateY(6px)}}
@@ -263,7 +263,7 @@ try{S=JSON.parse(localStorage.getItem(KEY))}catch{}
 if(!ok(S))S=sample();
 norm();
 extend();
-function save(msg){let good=true;try{localStorage.setItem(KEY,JSON.stringify(S))}catch{good=false}render();if(!good)toast('Enregistrement impossible sur cet appareil. Faites une sauvegarde.');else if(msg)toast(msg,true)}
+function save(msg){let good=true;try{localStorage.setItem(KEY,JSON.stringify(S))}catch{good=false}autoMark();render();if(!good)toast('Enregistrement impossible sur cet appareil. Faites une sauvegarde.');else if(msg)toast(msg,true)}
 function mark(){undo=JSON.stringify(S)}
 function toast(m,u){if(locked)return;const t=$('#toast');t.firstElementChild.textContent=m;t.lastElementChild.hidden=!u;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,6000)}
 
@@ -398,26 +398,44 @@ let G={};try{G=JSON.parse(localStorage.getItem(GK))||{}}catch{}
 let force='',busy=false;
 const gSave=()=>{try{localStorage.setItem(GK,JSON.stringify(G))}catch{}};
 async function key(p,salt){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
-async function enc(t,p){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));return JSON.stringify({v:1,salt:b64(salt),iv:b64(iv),data:b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},await key(p,salt),new TextEncoder().encode(t)))})}
+async function encK(t,k,salt){const iv=crypto.getRandomValues(new Uint8Array(12));return JSON.stringify({v:1,dev:G.dev??=uid(),salt:b64(salt),iv:b64(iv),data:b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,new TextEncoder().encode(t)))})}
 async function decr(t,p){try{const o=JSON.parse(t);return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:u8(o.iv)},await key(p,u8(o.salt)),u8(o.data)))}catch{throw Error('Phrase secrète incorrecte pour la sauvegarde présente sur GitHub.')}}
 async function api(path,o={}){let x;try{x=await fetch('https://api.github.com/repos/'+G.repo+path,{cache:'no-store',...o,headers:{Authorization:'Bearer '+G.token,Accept:o.raw?'application/vnd.github.raw+json':'application/vnd.github+json'}})}catch{throw Error('GitHub est injoignable. Vérifiez la connexion.')}
   if(x.status===404&&o.miss)return null;
   if(!x.ok)throw Error({401:'Jeton refusé ou expiré.',403:'Le jeton n\'a pas le droit « Contents : Read and write » sur ce dépôt.',404:'Dépôt introuvable, ou jeton sans accès à ce dépôt.',409:'La sauvegarde a changé entre-temps. Réessayez.'}[x.status]||'Erreur GitHub '+x.status+'.');return o.raw?x.text():x.json()}
+/* Sauvegarde automatique : la clé dérivée (non exportable) est gardée dans IndexedDB, jamais la phrase */
+const idb=(m,f)=>new Promise((ok,ko)=>{const o=indexedDB.open('and_budget',1);o.onupgradeneeded=()=>o.result.createObjectStore('k');o.onerror=()=>ko(o.error);o.onsuccess=()=>{const t=o.result.transaction('k',m),q=f(t.objectStore('k'));t.oncomplete=()=>{o.result.close();ok(q.result)};t.onerror=()=>{o.result.close();ko(t.error)}}});
+let aT=0,aV=0,pushing=false;
+function autoMark(){if(!G.auto)return;aV++;G.dirty=true;gSave();clearTimeout(aT);aT=setTimeout(autoPush,20000)}
+function autoOff(){clearTimeout(aT);delete G.auto;delete G.dirty;delete G.err;idb('readwrite',o=>o.delete('gh')).catch(()=>{})}
+const mine=async()=>{try{return JSON.parse(await api('/contents/'+GF,{raw:true})).dev===G.dev}catch{return false}};
+async function put(body,cur){const res=await api('/contents/'+GF,{method:'PUT',body:JSON.stringify({message:'Sauvegarde',content:btoa(body),...(cur?{sha:cur.sha}:{})})});G.sha=res.content.sha;G.at=Date.now();delete G.err}
+async function autoPush(){clearTimeout(aT);if(!G.auto||!G.dirty||pushing||busy||!navigator.onLine||(!S.tx.length&&!S.bills.length))return;pushing=true;const v=aV,was=G.err;
+  try{const k=await idb('readonly',o=>o.get('gh'));if(!k)throw Error('Clé absente : refaites un enregistrement manuel.');
+    if(!(await api('')).private)throw Error('Le dépôt est devenu public : sauvegarde automatique suspendue.');
+    const cur=await api('/contents/'+GF,{miss:true});if(cur&&cur.sha!==G.sha&&!await mine())throw Error('GitHub contient une sauvegarde plus récente venant d\'un autre appareil.');
+    if(!G.auto)return;await put(await encK(JSON.stringify(S),k.key,k.salt),cur);if(aV===v)G.dirty=false;else aT=setTimeout(autoPush,20000)}
+  catch(e){if(!/injoignable/.test(e.message)){G.err=e.message;if(was!==G.err)toast('Sauvegarde automatique : '+e.message)}}
+  finally{pushing=false;if(G.auto)gSave();gDot()}}
+function gDot(){$('#b-data').classList.toggle('bad',!!G.err);$('#b-data').setAttribute('aria-label',G.err?'Réglages, sauvegarde automatique en échec':'Réglages')}
+addEventListener('online',()=>autoPush());document.addEventListener('visibilitychange',()=>{autoPush()});
 function fGit(){force='';dlg('Sauvegarde GitHub',`<p class="mut">Les données sont chiffrées sur l'appareil avant l'envoi. Le dépôt doit être privé.</p>`+F('Dépôt privé (compte/nom)','repo',G.repo||'','placeholder="compte/mon-depot-prive" autocapitalize="none" autocorrect="off" spellcheck="false"')
   +F(G.token?'Jeton GitHub (déjà enregistré, laissez vide)':'Jeton GitHub','token','','type="password" autocomplete="off"')+F('Phrase secrète (10 caractères minimum)','pass','','type="password" autocomplete="off"')+(G.sha?'':F('Répéter la phrase (première sauvegarde)','pass2','','type="password" autocomplete="off"'))
-  +`<p class="mut">La phrase n'est jamais enregistrée. Si vous la perdez, la sauvegarde GitHub devient illisible.${G.at?' Dernière sauvegarde : '+esc(new Date(G.at).toLocaleString('fr-FR'))+'.':''}</p><button type="button" data-a="ghget">Récupérer depuis GitHub</button>`,()=>{ghRun('put')},{ok:'Enregistrer sur GitHub',no:'Fermer',del:G.token&&(()=>{G={};try{localStorage.removeItem(GK)}catch{}fGit()}),delL:'Oublier le jeton'})}
-async function ghRun(op){if(busy)return;const f=$('#form').elements,p=f.pass.value,say=m=>{const e=$('#err');if(e)e.textContent=m},repo=f.repo.value.trim().replace(/^https:\/\/github\.com\//,'').replace(/(\.git)?\/?$/,'');
+  +`<label class="chk"><input type="checkbox" name="auto" ${G.auto?'checked':''}><span>Sauvegarder automatiquement après chaque modification<span class="mut">Une clé de chiffrement reste sur cet appareil</span></span></label>${G.err?`<p class="red">${esc(G.err)}</p>`:G.auto?`<p class="ok">Sauvegarde automatique active${G.dirty?', envoi en attente':''}.</p>`:''}<p class="mut">La phrase n'est jamais enregistrée. Si vous la perdez, la sauvegarde GitHub devient illisible.${G.at?' Dernière sauvegarde : '+esc(new Date(G.at).toLocaleString('fr-FR'))+'.':''}</p><button type="button" data-a="ghget">Récupérer depuis GitHub</button>`,()=>{ghRun('put')},{ok:'Enregistrer sur GitHub',no:'Fermer',del:G.token&&(()=>{autoOff();G={};gDot();try{localStorage.removeItem(GK)}catch{}fGit()}),delL:'Oublier le jeton'})}
+async function ghRun(op){if(busy)return;const f=$('#form').elements,p=f.pass.value,au=f.auto.checked,say=m=>{const e=$('#err');if(e)e.textContent=m};if(pushing)return say('Sauvegarde automatique en cours. Réessayez dans quelques secondes.');if(op==='put'&&G.auto&&!au&&!p){autoOff();gSave();gDot();close();toast('Sauvegarde automatique désactivée');return}const repo=f.repo.value.trim().replace(/^https:\/\/github\.com\//,'').replace(/(\.git)?\/?$/,'');
   if(!/^[\w.-]+\/[\w.-]+$/.test(repo))return say('Indiquez le dépôt sous la forme compte/nom.');
   if(f.token.value.trim())G.token=f.token.value.trim();if(!G.token)return say('Collez votre jeton GitHub.');
   if(p.length<10)return say('La phrase secrète doit faire au moins 10 caractères.');
-  if(G.repo!==repo){G.repo=repo;delete G.sha;delete G.at}
+  if(G.repo!==repo){G.repo=repo;delete G.sha;delete G.at;autoOff()}
   busy=true;say('Connexion à GitHub…');
-  try{const info=await api('');if(!info.private)throw Error('Ce dépôt est public. Utilisez un dépôt privé.');
+  try{const info=await api('');if(!info.private)throw Error('Ce dépôt est public. Dans GitHub, ouvrez ses Settings, puis « Change visibility », et passez-le en privé.');
     const cur=await api('/contents/'+GF,{miss:true}),old=cur&&await decr(await api('/contents/'+GF,{raw:true}),p);
     if(op==='get'){if(!cur)throw Error('Aucune sauvegarde dans ce dépôt.');const er=restore(old);if(er)throw Error(er);G.sha=cur.sha;gSave()}
     else{if(!cur&&f.pass2&&f.pass2.value!==p)throw Error('Les deux phrases sont différentes.');
-      if(cur&&cur.sha!==G.sha&&force!==cur.sha){force=cur.sha;throw Error('GitHub contient déjà une sauvegarde venant d\'un autre appareil. Récupérez-la, ou touchez encore « Enregistrer » pour la remplacer.')}
-      const res=await api('/contents/'+GF,{method:'PUT',body:JSON.stringify({message:'Mise à jour',content:btoa(await enc(JSON.stringify(S),p)),...(cur?{sha:cur.sha}:{})})});G.sha=res.content.sha;G.at=Date.now();gSave();close();toast('Sauvegarde GitHub enregistrée')}
+      if(cur&&cur.sha!==G.sha&&force!==cur.sha&&!await mine()){force=cur.sha;throw Error('GitHub contient déjà une sauvegarde venant d\'un autre appareil. Récupérez-la, ou touchez encore « Enregistrer » pour la remplacer.')}
+      const salt=crypto.getRandomValues(new Uint8Array(16)),k=await key(p,salt),v=aV;await put(await encK(JSON.stringify(S),k,salt),cur);
+      let note='';if(au){try{await idb('readwrite',o=>o.put({key:k,salt},'gh'));G.auto=true;G.dirty=aV!==v}catch{autoOff();note=' Automatique indisponible sur cet appareil.'}}else autoOff();
+      gSave();gDot();close();toast((au&&!note?'Enregistré, sauvegarde automatique active':'Sauvegarde GitHub enregistrée')+note)}
   }catch(e){say(e.message)}finally{busy=false}}
 function restore(v){let d;try{d=JSON.parse(v)}catch{}if(!ok(d))return'Cette sauvegarde n\'est pas lisible.';mark();S=d;norm();extend();close();save('Sauvegarde restaurée')}
 function fReset(){dlg('Repartir de zéro ?','<p>Toutes les opérations, factures et portefeuilles affichés seront effacés.</p>',()=>{mark();S=blank();norm();close();view='portefeuilles';save('Budget vide prêt : indiquez votre solde de départ')},{ok:'Effacer et commencer'})}
@@ -558,7 +576,7 @@ $('#lock').addEventListener('cancel',e=>e.preventDefault());$('#lock').addEventL
 $('#k-form').addEventListener('submit',e=>{e.preventDefault();tryCode()});
 $('#k-bio').addEventListener('click',async()=>{try{if(await bioGo())unlock()}catch{$('#k-err').textContent='Face ID annulé ou indisponible. Saisissez le code.'}});
 $('#k-forgot').addEventListener('click',()=>{$('#k-forgot').hidden=true;$('#k-sure').hidden=false});
-$('#k-wipe').addEventListener('click',()=>{for(const k of[KEY,GK,LK])try{localStorage.removeItem(k)}catch{}S=blank();norm();G={};undo=null;IM=null;L0={};if($('#dlg').open)close();unlock();L0=null;lSave();try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}});
+$('#k-wipe').addEventListener('click',()=>{autoOff();for(const k of[KEY,GK,LK])try{localStorage.removeItem(k)}catch{}S=blank();norm();G={};undo=null;IM=null;L0={};if($('#dlg').open)close();unlock();L0=null;lSave();try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}});
 document.addEventListener('visibilitychange',()=>{if(!L0)return;if(document.hidden){hidAt=Date.now();if(!L0.delay)lock()}else if(hidAt&&Date.now()-hidAt>=L0.delay*1000)lock()});
 
 const A={add:()=>dlg('Ajouter',`<div class="adds">${[['tx','out','Autre','#ff6fa5','Une dépense'],['txin','','Revenus','','Un revenu'],['bill','','Impôts','#ffd166','Une facture ou un abonnement'],['tr','','tr','#8fa6bb','Un transfert entre portefeuilles'],['imp','','Équipement','#ff7a45','Importer un relevé bancaire']].map(([a,,k,c,l])=>`<button type="button" data-a="${a}">${ic(k,c)}${l}</button>`).join('')}</div>`,null,{no:'Fermer'}),txin:()=>{fTx(null,'in');$('#i-cat').value='Revenus'},catf:e=>{view='depenses';render();$('#f-q').value=e.dataset.v;$('#f-t').value='out';render();scrollTo(0,$('main').offsetTop)},
@@ -584,6 +602,7 @@ for(const s of['#f-m','#f-q','#f-w','#f-t','#f-p','#b-h'])$(s).addEventListener(
 let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;render()}});
 let day=today();document.addEventListener('visibilitychange',()=>{if(!document.hidden&&day!==today()){day=today();extend();render()}});
 if(L0)lock();else render();
+gDot();autoPush();
 if(!hosted&&location.protocol==='https:'||location.hostname==='localhost'){navigator.serviceWorker?.register('budget-sw.js').catch(()=>{});navigator.storage?.persist?.().catch(()=>{})}
 }
 </script>
